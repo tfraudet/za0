@@ -124,6 +124,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write      # to start the website workflow
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -134,3 +135,10 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+      # A release published with GITHUB_TOKEN does not trigger the "release" event of
+      # pages.yml: start it here, so that the site offers the new version.
+      - name: Rebuild the website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
