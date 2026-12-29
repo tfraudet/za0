@@ -100,6 +100,8 @@ build/tools/za0-snapshot/za0-snapshot_artefacts/Release/za0-snapshot \
     --roms roms/korgm1 --ram factory.bin --press seq@3 panel
 ```
 
+`--scale F` (repeatable) renders at other window scales instead, e.g. `--scale 1.3` writes `panel-130.png`.
+
 `--about` draws the About box (SYSTEM > About ZA0...) over the panel.
 
 `--icon assets/icon.png` regenerates the application icon (1024 × 1024) from the panel's logo.

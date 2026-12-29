@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //
 // za0-snapshot: renders the ZA0 panel off-screen to PNG files, with the LCD and
-// LEDs of a headless machine run. Used to check the UI at 100 % and 200 %.
+// LEDs of a headless machine run. Used to check the UI at 100 % and 200 %,
+// or at the scales given (--scale 1.3 writes OUT_PREFIX-130.png).
 //
-//   za0-snapshot --roms DIR [--ram FILE] [--seconds S] [--press NAME@T]... [--about] OUT_PREFIX
+//   za0-snapshot --roms DIR [--ram FILE] [--seconds S] [--press NAME@T]... [--scale F]... [--about] OUT_PREFIX
 //   za0-snapshot --self-test      clicks every control and checks the commands sent
 //   za0-snapshot --icon FILE.png  writes the application icon (1024 x 1024)
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -181,6 +182,7 @@ int main (int argc, char** argv)
     std::string romDir, ramFile, out;
     double seconds = 4.0;
     bool about = false;
+    std::vector<float> scales;
     std::multimap<double, std::string> presses;
     for (int i = 1; i < argc; ++i)
     {
@@ -190,6 +192,7 @@ int main (int argc, char** argv)
         else if (a == "--ram") ramFile = next();
         else if (a == "--seconds") seconds = std::atof (next().c_str());
         else if (a == "--about") about = true;
+        else if (a == "--scale") scales.push_back (juce::jlimit (0.25f, 4.0f, float (std::atof (next().c_str()))));
         else if (a == "--press")
         {
             const auto v = next();
@@ -200,7 +203,7 @@ int main (int argc, char** argv)
     }
     if (romDir.empty() || out.empty())
     {
-        std::puts ("usage: za0-snapshot --roms DIR [--ram FILE] [--seconds S] [--press NAME@T]... [--about] OUT_PREFIX");
+        std::puts ("usage: za0-snapshot --roms DIR [--ram FILE] [--seconds S] [--press NAME@T]... [--scale F]... [--about] OUT_PREFIX");
         return 2;
     }
 
@@ -261,10 +264,13 @@ int main (int argc, char** argv)
         aboutBox->setBounds (panel.getLocalBounds());
     }
 
-    for (const float scale : { 1.0f, 2.0f })
+    const bool defaultScales = scales.empty();
+    if (defaultScales) scales = { 1.0f, 2.0f };
+    for (const float scale : scales)
     {
+        const juce::String suffix = ! defaultScales ? "-" + juce::String (juce::roundToInt (scale * 100.0f)) : scale > 1.5f ? "@2x" : "";
         const auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, scale);
-        const juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (out + (scale > 1.5f ? "@2x.png" : ".png")));
+        const juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (out) + suffix + ".png"));
         file.deleteFile();
         juce::FileOutputStream stream (file);
         juce::PNGImageFormat png;

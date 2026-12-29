@@ -3,6 +3,10 @@
 
 #include "ui/LcdFont.h"
 
+#include <array>
+#include <cmath>
+#include <vector>
+
 namespace za0::ui {
 
 namespace {
@@ -62,32 +66,68 @@ void LcdDisplay::glyph (std::uint8_t code, std::uint8_t rows[8]) const
     }
 }
 
-void LcdDisplay::paint (juce::Graphics& g)
+LcdDisplay::PixelGrid LcdDisplay::pixelGrid (juce::Graphics& g) const
 {
-    const auto b = getLocalBounds().toFloat();
+    // The transforms of the parents only scale and translate, so two points define the mapping
+    // to the window; the rest of the scale (display, host) comes from the graphics context.
+    const auto* top = getTopLevelComponent();
+    const auto origin = top->getLocalPoint (this, juce::Point<float>());
+    const float toWindow = top->getLocalPoint (this, juce::Point<float> (1.0f, 0.0f)).x - origin.x;
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    if (toWindow <= 0.0f || scale <= 0.0f) return {};
+    return { scale, origin * (scale / toWindow) };
+}
 
-    // Backlight: yellow-green, slightly brighter in the middle.
-    const bool on = state_.displayOn;
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xffb9cf3c), b.getCentreX(), b.getCentreY(),
-                                             juce::Colour (0xff93ab22), b.getX(), b.getY(), true));
-    g.fillRect (b);
+void LcdDisplay::drawDots (juce::Graphics& g, juce::Rectangle<float> b) const
+{
+    // The dots are only a few pixels wide: drawn as rectangles, the gaps between them come out
+    // differently from one dot to the next (and from one renderer to another) and break up the
+    // characters. They are drawn here pixel by pixel instead, from the exact area covered.
+    // All the sizes and the vertical positions are proportional to the window, without rounding:
+    // the text grows smoothly with it. Only the left edge of each character is moved to a whole
+    // pixel, so that a character looks the same all along a row.
+    const auto grid = pixelGrid (g);
+    const auto area = b * grid.scale + grid.origin;         // in pixels of the window
+    const auto pixels = area.getSmallestIntegerContainer();
+    if (pixels.isEmpty()) return;
 
-    // Text area: 40 x 2 cells, centred with a margin.
-    const float margin = b.getHeight() * 0.14f;
-    const auto text = b.reduced (margin * 1.3f, margin);
+    // Text area: 40 x 2 cells, centred. The cursor line under the second row is left out of the
+    // centring: it is nearly always empty, and the text would look too high.
+    const float margin = area.getHeight() * 0.14f;
+    const auto text = area.reduced (margin * 1.3f, margin);
     const float pitchX = text.getWidth() / float (kColumns * kDotsX - 1);
     const float rowGap = 2.2f * pitchX;
     const float pitchY = juce::jmin (pitchX * 1.12f, (text.getHeight() - rowGap) / float (kRows * kDotsY));
-    const float dotW = pitchX * 0.86f, dotH = pitchY * 0.88f;
-    const float y0 = text.getCentreY() - (float (kRows * kDotsY) * pitchY + rowGap) * 0.5f;
+    const float rowPitch = float (kDotsY) * pitchY + rowGap;
+    const float textHeight = rowPitch + float (kDotsY - 1) * pitchY;
+    // The gaps fade out when they get too thin to be drawn evenly.
+    const float gap = juce::jlimit (0.0f, 1.0f, (pitchX - 2.0f) / 2.5f);
+    const float dotW = pitchX * (1.0f - 0.14f * gap), dotH = pitchY * (1.0f - 0.12f * gap);
 
-    juce::RectangleList<float> lit, unlit;
-    lit.ensureStorageAllocated (2000);
-    unlit.ensureStorageAllocated (6400);
+    // Pixels covered by each dot of a character along one axis.
+    struct Span { int start = 0; std::vector<float> cover; };
+    const auto makeSpan = [] (float from, float to)
+    {
+        Span span { int (std::floor (from)), {} };
+        for (int i = span.start; float (i) < to; ++i)
+            span.cover.push_back (juce::jmax (0.0f, juce::jmin (to, float (i + 1)) - juce::jmax (from, float (i))));
+        return span;
+    };
+    std::array<Span, 5> spanX;
+    for (int x = 0; x < 5; ++x) spanX[size_t (x)] = makeSpan (float (x) * pitchX, float (x) * pitchX + dotW);
 
+    const int width = pixels.getWidth(), height = pixels.getHeight();
+    std::vector<float> lit (size_t (width * height)), unlit (lit.size());
+
+    const bool on = state_.displayOn;
+    const float y0 = area.getCentreY() - textHeight * 0.5f - float (pixels.getY());
     for (int r = 0; r < kRows; ++r)
     {
-        const float cy = y0 + float (r) * (float (kDotsY) * pitchY + rowGap);
+        const float cy = y0 + float (r) * rowPitch;
+        std::array<Span, kDotsY> spanY;
+        for (int y = 0; y < kDotsY; ++y)
+            spanY[size_t (y)] = makeSpan (cy + float (y) * pitchY, cy + float (y) * pitchY + dotH);
+
         for (int c = 0; c < kColumns; ++c)
         {
             std::uint8_t rows[8];
@@ -97,21 +137,58 @@ void LcdDisplay::paint (juce::Graphics& g)
             if (cursorHere && state_.cursorOn) rows[7] = 0x1F;
             if (cursorHere && state_.blinkOn && blinkPhase_) std::fill (rows, rows + 8, std::uint8_t (0x1F));
 
-            const float cx = text.getX() + float (c * kDotsX) * pitchX;
-            for (int y = 0; y < 8; ++y)
+            const int cx = juce::roundToInt (text.getX() + float (c * kDotsX) * pitchX) - pixels.getX();
+            for (int y = 0; y < kDotsY; ++y)
                 for (int x = 0; x < 5; ++x)
                 {
-                    const juce::Rectangle<float> dot (cx + float (x) * pitchX, cy + float (y) * pitchY, dotW, dotH);
-                    if (on && (rows[y] & (0x10 >> x))) lit.addWithoutMerging (dot);
-                    else unlit.addWithoutMerging (dot);
+                    auto& target = on && (rows[y] & (0x10 >> x)) ? lit : unlit;
+                    const auto& sx = spanX[size_t (x)];
+                    const auto& sy = spanY[size_t (y)];
+                    for (size_t j = 0; j < sy.cover.size(); ++j)
+                        for (size_t i = 0; i < sx.cover.size(); ++i)
+                        {
+                            const int px = cx + sx.start + int (i), py = sy.start + int (j);
+                            if (px >= 0 && px < width && py >= 0 && py < height)
+                                target[size_t (py * width + px)] += sx.cover[i] * sy.cover[j];
+                        }
                 }
         }
     }
 
-    g.setColour (juce::Colour (0x12203000));
-    g.fillRectList (unlit);
-    g.setColour (juce::Colour (0xe0202a0c));
-    g.fillRectList (lit);
+    juce::Image image (juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
+    {
+        const juce::Colour litColour (0xe0202a0c), unlitColour (0x12203000);
+        juce::Image::BitmapData data (image, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                // The dots do not overlap: their contributions add up (premultiplied colours).
+                const float l = lit[size_t (y * width + x)] * litColour.getFloatAlpha();
+                const float u = unlit[size_t (y * width + x)] * unlitColour.getFloatAlpha();
+                const auto mix = [l, u] (float a, float c) { return std::uint8_t (juce::jlimit (0, 255, juce::roundToInt ((l * a + u * c) * 255.0f))); };
+                reinterpret_cast<juce::PixelARGB*> (data.getPixelPointer (x, y))->setARGB (
+                    mix (1.0f, 1.0f),
+                    mix (litColour.getFloatRed(), unlitColour.getFloatRed()),
+                    mix (litColour.getFloatGreen(), unlitColour.getFloatGreen()),
+                    mix (litColour.getFloatBlue(), unlitColour.getFloatBlue()));
+            }
+    }
+    // One pixel of the image on one pixel of the window.
+    g.setOpacity (1.0f);
+    g.drawImageTransformed (image, juce::AffineTransform::translation (pixels.getPosition().toFloat() - grid.origin)
+                                       .scaled (1.0f / grid.scale));
+}
+
+void LcdDisplay::paint (juce::Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat();
+
+    // Backlight: yellow-green, slightly brighter in the middle.
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xffb9cf3c), b.getCentreX(), b.getCentreY(),
+                                             juce::Colour (0xff93ab22), b.getX(), b.getY(), true));
+    g.fillRect (b);
+
+    drawDots (g, b);
 
     // Smoked window: darker towards the edges, a faint reflection on top.
     g.setGradientFill (juce::ColourGradient (juce::Colour (0x00000000), b.getCentreX(), b.getCentreY(),

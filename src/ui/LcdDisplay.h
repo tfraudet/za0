@@ -21,6 +21,15 @@ public:
     void paint (juce::Graphics&) override;
 
 private:
+    /// Physical pixels of the screen, seen from the component's coordinates.
+    struct PixelGrid
+    {
+        float scale = 1.0f;             // physical pixels per unit
+        juce::Point<float> origin;      // position of the component in the window, in pixels
+    };
+    PixelGrid pixelGrid (juce::Graphics& g) const;
+    void drawDots (juce::Graphics& g, juce::Rectangle<float> bounds) const;
+
     void timerCallback() override;
     /// 8 rows of 5 bits for a character code.
     void glyph (std::uint8_t code, std::uint8_t rows[8]) const;
